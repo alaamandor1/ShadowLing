@@ -15,7 +15,7 @@ function importStatus(s,type=''){$('importStatus').textContent=s;$('importStatus
 function rate(){return Number($('speed').value)||1}
 function count(){let n=Math.round(Number($('repeatCount').value));return n>0?Math.min(n,50):1}
 function setPlaying(on){$('playBtn').textContent=on?'❚❚':'▶';$('playBtn').setAttribute('aria-label',on?'إيقاف مؤقت':'تشغيل');$('playBtn').title=on?'إيقاف مؤقت':'تشغيل'}
-function updateControls(){const ready=ytReady;const capture=window.ShadowLingASR?.busy()||false;['playBtn','prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].forEach(id=>{$(id).disabled=!ready});$('prevBtn').disabled=!ready||!segments.length;$('nextBtn').disabled=!ready||!segments.length;for(const id of ['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn','speed','sourceLanguage','retryAuto','pasteImport','subtitleFile'])if(capture)$(id).disabled=true;else if(!['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].includes(id))$(id).disabled=false;for(const id of ['markStartTime','markEndTime'])$(id).disabled=!ready||capture}
+function updateControls(){const ready=ytReady;const capture=window.ShadowLingASR?.busy()||false;['playBtn','prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].forEach(id=>{$(id).disabled=!ready});for(const id of ['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn','speed','sourceLanguage','retryAuto','pasteImport','subtitleFile'])if(capture)$(id).disabled=true;else if(!['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].includes(id))$(id).disabled=false;for(const id of ['markStartTime','markEndTime'])$(id).disabled=!ready||capture}
 function setPanel(open){panelOpen=open;$('transcriptPanel').hidden=!open;$('workspace').classList.toggle('panel-closed',!open);$('showTranscriptBtn').setAttribute('aria-expanded',String(open));$('showTranscriptBtn').querySelector('span').textContent=open?'إخفاء النص':'إظهار النص'}
 function setImport(open){importOpen=open;$('importContent').hidden=!open;$('toggleImport').textContent=open?'إخفاء':'إضافة أو تغيير'}
 function autoState(message,kind='',{install=false,retry=false}={}){$('autoStatus').textContent=message;$('autoStatus').className='auto-status '+kind;$('installExtension').hidden=!install;$('retryAuto').hidden=!retry}
@@ -63,7 +63,30 @@ function cancelRepeat(pause=false){clip=null;awaitSeek=false;if(ytReady&&pause){
 function startClip(seg,n){if(!ytReady){result('حمّل الفيديو أولًا وانتظر حتى يصبح جاهزًا.');return false}if(!seg||seg.end<=seg.start){result('اختر جملة أو حدّد بداية ونهاية المقطع.');return false}let end=videoDuration>seg.start?Math.min(seg.end,videoDuration):seg.end;clip={start:seg.start,end,total:n,done:0};lastSeek=Date.now();awaitSeek=true;try{yt.setPlaybackRate(rate());yt.seekTo(seg.start,true);yt.playVideo();result('التكرار 1 من '+n);return true}catch{clip=null;result('تعذر تشغيل المقطع.');return false}}
 function finishPass(){if(!clip||awaitSeek)return;let current=clip;current.done++;played++;$('playedStat').textContent=played;if(current.done>=current.total){clip=null;try{yt.pauseVideo();yt.seekTo(current.end,true)}catch{}setPlaying(false);result('تم الاستماع '+current.done+(current.done===1?' مرة':' مرات'));return}awaitSeek=true;lastSeek=Date.now();try{yt.seekTo(current.start,true);yt.playVideo();result('التكرار '+(current.done+1)+' من '+current.total)}catch{cancelRepeat(false);result('تعذر استكمال التكرار.')}}
 function selectSegment(i){if(window.ShadowLingASR?.busy()){result('انتظر انتهاء استخراج النص أولًا.');return}if(!segments[i])return;cancelRepeat(false);selected=active=i;manualSelected=false;updateRowState(true);if(ytReady)startClip(segments[i],1);else result('تم اختيار الجملة. حمّل الفيديو لتشغيلها.')}
-function move(delta){if(!segments.length){result('أضف النص الموقّت أولًا.');return}let i=selected>=0?selected:0;selectSegment(Math.max(0,Math.min(segments.length-1,i+delta)))}
+// Relative seeking never requires a transcript and does not start a new loop.
+function seekRelative(delta){
+ if(!ytReady||!yt||window.ShadowLingASR?.busy())return;
+ try{
+  const t=Number(yt.getCurrentTime());
+  const d=Number(yt.getDuration())||videoDuration;
+  if(!Number.isFinite(t))return;
+  const next=Math.max(0,d>0?Math.min(d,t+delta):t+delta);
+  // A manual seek intentionally releases an active repeat so it cannot jump back.
+  cancelRepeat(false);
+  yt.seekTo(next,true);
+  const i=findSegment(next);active=i;
+  if(!manualSelected&&i>=0)selected=i;
+  updateRowState(true);
+  $('timeLabel').textContent=stamp(next)+' / '+stamp(d);
+  $('progressFill').style.width=(d>0?Math.min(100,next/d*100):0)+'%';
+  result(delta<0?'رجوع 10 ثوانٍ':'تقديم 10 ثوانٍ');
+ }catch{result('تعذر الانتقال في الفيديو. حاول مرة أخرى.')}
+}
+function syncVideoColumn(){
+ const col=document.querySelector('.video-col');
+ if(col)col.classList.toggle('fits-viewport',col.getBoundingClientRect().height+62<=window.innerHeight);
+}
+
 // Editable timestamps accept m:ss, h:mm:ss, plain seconds and Arabic digits.
 function readManualTime(raw){
  const value=numText(raw).trim().replace('٫','.').replace(',','.');
@@ -134,7 +157,7 @@ $('showTranscriptBtn').onclick=()=>setPanel(!panelOpen);$('closeTranscript').onc
 $('toggleImport').onclick=()=>setImport(!importOpen);$('pasteImport').onclick=()=>importText($('pasteText').value);
 $('subtitleFile').onchange=async e=>{let f=e.target.files[0];if(!f)return;try{importText(await f.text())}catch{importStatus('تعذر قراءة الملف.','error')}e.target.value=''};
 $('transcriptSearch').oninput=e=>{searchQuery=e.target.value.trim();renderTranscript()};
-$('playBtn').onclick=togglePlay;$('prevBtn').onclick=()=>move(-1);$('nextBtn').onclick=()=>move(1);$('repeatBtn').onclick=repeat;$('cancelBtn').onclick=()=>{cancelRepeat(true);result('تم إلغاء التكرار.')};
+$('playBtn').onclick=togglePlay;$('prevBtn').onclick=()=>seekRelative(-10);$('nextBtn').onclick=()=>seekRelative(10);$('repeatBtn').onclick=repeat;$('cancelBtn').onclick=()=>{cancelRepeat(true);result('تم إلغاء التكرار.')};
 $('plusCount').onclick=()=>{$('repeatCount').value=Math.min(50,count()+1)};$('minusCount').onclick=()=>{$('repeatCount').value=Math.max(1,count()-1)};$('repeatCount').onblur=()=>{$('repeatCount').value=count()};
 $('speed').onchange=()=>{let r=setRate(rate());result('السرعة '+r+'×')};$('markStart').onclick=()=>setMarks('start');$('markEnd').onclick=()=>setMarks('end');$('recordBtn').onclick=toggleRecord;
 for(const id of ['markStartTime','markEndTime']){
@@ -145,3 +168,6 @@ for(const id of ['markStartTime','markEndTime']){
 }
 $('practiceTab').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});$('helpBtn').onclick=$('extensionHelp').onclick=()=>$('help').showModal();$('retryAuto').onclick=()=>{if(ytId)autoFetch(ytId);else checkExtension()};$('closeHelp').onclick=$('finishHelp').onclick=()=>$('help').close();
 setInterval(tick,120);setPanel(true);setImport(false);updateControls();checkExtension();
+window.addEventListener('resize',syncVideoColumn);
+if(window.ResizeObserver){new ResizeObserver(syncVideoColumn).observe(document.querySelector('.video-col'))}
+syncVideoColumn();

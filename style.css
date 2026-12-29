@@ -34,7 +34,7 @@
 .practice-active .workspace{gap:12px}
 .practice-active .video-col{gap:8px}
 .practice-active .video-card{padding:8px}
-.practice-active .iframe-frame{width:min(100%,max(310px,calc((100dvh - 438px) * 1.7778)));margin-inline:auto}
+.practice-active .iframe-frame{width:100%;max-width:100%;margin-inline:auto}
 .practice-active .video-info{padding:7px 2px 5px}
 .practice-active .video-info h2{font-size:15px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .practice-active .video-info a{font-size:12px;margin-top:2px}
@@ -59,7 +59,7 @@
 .practice-active .record-btn{padding:6px 10px;font-size:13px;min-height:32px}
 .practice-active .record-bar b{font-size:13px}
 @media(min-width:761px) and (min-height:650px){
- .practice-active .video-col{position:sticky;top:60px;align-self:start}
+ .practice-active .video-col.fits-viewport{position:sticky;top:60px;align-self:start}
 }
 @media(min-width:1150px){
  .practice-active .video-card{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:0 10px;align-items:center}
@@ -92,3 +92,6 @@
 @media(max-width:360px){.practice-active .mark-editor{display:flex;flex-wrap:wrap}.practice-active .mark-time{width:100%;justify-content:center}.practice-active .mark-time input{flex:1;min-width:0}}
 
 .site-credit{margin:14px auto 0;padding:14px 12px 0;max-width:680px;border-top:1px solid var(--line);line-height:1.8;font-size:14px;color:var(--ink)}.site-credit strong{font-size:15px;font-weight:700}.site-credit p{margin:5px 0 0;color:var(--muted)}.site-credit a{display:inline-block;color:var(--red);font-weight:700;text-decoration:none}.site-credit a:hover{text-decoration:underline}
+
+/* Keep the two seek buttons the same size on all layouts. */
+.play-controls #prevBtn,.play-controls #nextBtn{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
