@@ -96,11 +96,11 @@
 /* Keep the two seek buttons the same size on all layouts. */
 .play-controls #prevBtn,.play-controls #nextBtn{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
 
-/* Desktop practice: use the largest natural video size that fits the screen.
+/* Desktop practice: cap the natural video at the preferred 505 × 284 size.
    The player retains 16:9 and never stretches or crops the embedded image. */
 @media(min-width:761px){
  .practice-active .iframe-frame{
-  width:min(100%,calc(var(--desktop-video-height,max(200px,calc(100dvh - 395px))) * 1.7777778));
+  width:min(100%,505px,calc(var(--desktop-video-height,max(200px,calc(100dvh - 395px))) * 1.7777778));
   aspect-ratio:16/9;
  }
 }
