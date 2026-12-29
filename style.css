@@ -95,3 +95,27 @@
 
 /* Keep the two seek buttons the same size on all layouts. */
 .play-controls #prevBtn,.play-controls #nextBtn{font-size:12px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap}
+
+/* Desktop practice: use the largest natural video size that fits the screen.
+   The player retains 16:9 and never stretches or crops the embedded image. */
+@media(min-width:761px){
+ .practice-active .iframe-frame{
+  width:min(100%,calc(var(--desktop-video-height,max(200px,calc(100dvh - 395px))) * 1.7777778));
+  aspect-ratio:16/9;
+ }
+}
+/* Share the manual-range and recording row on wide, short laptop screens,
+   leaving more vertical room for the video without hiding any controls. */
+@media(min-width:1250px) and (max-height:900px){
+ .practice-active .control-card{
+  display:grid;grid-template-columns:minmax(0,1fr) max-content;column-gap:12px;
+ }
+ .practice-active .control-card>.section-head,.practice-active .control-card>.settings{
+  grid-column:1/-1;
+ }
+ .practice-active .control-card>.record-bar{
+  align-content:center;justify-content:flex-end;gap:6px;padding:6px 0;
+  max-width:240px;
+ }
+ .practice-active .record-bar audio{width:100%;max-width:220px}
+}
