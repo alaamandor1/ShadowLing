@@ -86,7 +86,10 @@ function prepareSource(source){
  $('videoUrl').placeholder=source.kind==='file'?(source.title||'فيديو من جهازك'):'الصق رابط الفيديو هنا';
  $('playerTitle').textContent=source.title||'فيديو '+source.provider;
  $('playerTitle').title=$('playerTitle').textContent;
- $('platformFallback').hidden=source.kind!=='tiktok';
+ $('platformFallback').hidden=!['tiktok','meta'].includes(source.kind);
+ $('embedAlternate').hidden=source.kind!=='meta'||source.provider!=='Facebook';
+ $('embedAlternate').textContent=source.alternate?'التضمين بالفيديو':'تضمين بديل';
+ $('ytFrame').classList.toggle('meta-frame',source.kind==='meta');
  for(const name of ['sourceLink','openYouTube']){
   const link=$(name);link.hidden=source.kind==='file';
   if(!link.hidden)link.href=source.url;
@@ -107,6 +110,7 @@ function playerEvents(source){
  return {
   ready:()=>{if(!still())return;ytReady=true;status(source.kind==='social'?'تم الاتصال بالفيديو في الصفحة الأصلية.':'الفيديو جاهز. شغّله أو اختر جملة من النص.');updateControls();setRate(rate());getVideoInfo();
    if(source.kind==='tiktok')status('TikTok جاهز. التكرار والتقديم والرجوع متاحون؛ السرعة 1× داخل الموقع.');
+   if(source.kind==='meta')status('تم الاتصال بالفيديو داخل ShadowLing. أدوات التدريب جاهزة.');
    if(!segments.length)autoFetch(ytId);else window.ShadowLingASR?.offer(false);
   },
   waiting:message=>{if(!still())return;ytReady=false;cancelRepeat(false);setPlaying(false);status(message);updateControls();},
@@ -114,6 +118,7 @@ function playerEvents(source){
   rate:r=>{if(still()&&allowedRates.includes(Number(r)))$('speed').value=String(r)},
   error:message=>{if(!still())return;window.ShadowLingASR?.videoError();ytReady=false;cancelRepeat(false);setPlaying(false);updateControls();status(message,true);autoState(message,'error',{install:source.kind==='social',retry:true});},
   blocked:()=>{if(still())status(source.kind==='social'?'اضغط تشغيل في صفحة الفيديو الأصلية للسماح بالتشغيل.':'اضغط تشغيل داخل مشغل الفيديو للسماح بالتشغيل.')},
+  embedNotice:(message,install)=>{if(!still()||ytReady)return;status(message);autoState(message,'',{install:!!install,retry:true});},
   message:message=>{if(still())result(message)}
  };
 }
@@ -125,7 +130,14 @@ function openSource(source){
  if(source.kind==='youtube'){loadYouTubePlayer(source,events);return}
  if(source.kind==='file'||source.kind==='direct'){yt=ShadowLingMedia.nativePlayer($('ytFrame'),source,events);return}
  if(source.kind==='tiktok'){yt=ShadowLingMedia.tiktokPlayer($('ytFrame'),source,events);return}
+ if(source.kind==='meta'){yt=ShadowLingMedia.embeddedMetaPlayer($('ytFrame'),source,events,extensionRequest);status('جاري تحميل التضمين داخل ShadowLing…');return}
  if(source.kind==='social'){yt=ShadowLingMedia.remotePlayer($('ytFrame'),source,events,extensionRequest);return}
+ if(source.kind==='meta-unresolved'){
+  const box=document.createElement('div');box.className='empty-video social-placeholder';
+  const title=document.createElement('strong');title.textContent='الصق رابط الفيديو الكامل';
+  const desc=document.createElement('span');desc.textContent='افتح المنشور العام، واختر نسخ الرابط الكامل للفيديو أو Reel بدلًا من رابط الحساب أو الرابط المختصر.';
+  box.append(title,desc);$('ytFrame').append(box);status('هذا الرابط ليس رابط فيديو قابلًا للتضمين.',true);autoState('اختر منشور فيديو عامًا يسمح بالتضمين.','error');return;
+ }
  // Generic webpages cannot be embedded/control-seeked safely by default.
  const box=document.createElement('div');box.className='empty-video social-placeholder';
  const title=document.createElement('strong');title.textContent='التدريب في صفحة الفيديو الأصلية';
@@ -273,7 +285,8 @@ async function toggleRecord(){if(recorder?.state==='recording'){recorder.stop();
 $('videoForm').onsubmit=e=>{e.preventDefault();openSource(ShadowLingMedia.parseSource($('videoUrl').value,videoId))};
 $('chooseFile').onclick=()=>{if(window.ShadowLingASR?.busy()){status('أوقف استخراج النص أولًا.',true);return}$('videoFile').click()};
 $('videoFile').onchange=e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(window.ShadowLingASR?.busy())return;if(!file.type.startsWith('video/')&&!/\.(mp4|webm|ogv|mov|m4v|ogg)$/i.test(file.name)){status('اختر ملف فيديو صالحًا.',true);return}openSource({kind:'file',provider:'ملف من جهازك',title:file.name,id:'file:'+file.name+':'+file.size+':'+file.lastModified,url:URL.createObjectURL(file)})};
-$('platformFallback').onclick=()=>{if(currentSource?.kind==='tiktok')openSource({...currentSource,kind:'social',id:'social:'+currentSource.url})};
+$('platformFallback').onclick=()=>{if(['tiktok','meta'].includes(currentSource?.kind))openSource({...currentSource,kind:'social',id:'social:'+currentSource.url})};
+$('embedAlternate').onclick=()=>{if(currentSource?.kind==='meta'&&currentSource.provider==='Facebook')openSource({...currentSource,alternate:!currentSource.alternate})};
 
 $('showTranscriptBtn').onclick=()=>setPanel(!panelOpen);$('closeTranscript').onclick=()=>setPanel(false);
 $('toggleImport').onclick=()=>setImport(!importOpen);$('pasteImport').onclick=()=>importText($('pasteText').value);
@@ -288,7 +301,7 @@ for(const id of ['markStartTime','markEndTime']){
  field.addEventListener('blur',()=>{const t=readManualTime(field.value);if(t!==null&&Number.isFinite(t))field.value=formatMark(t);if(manualSelected)validateMarks(false)});
  field.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();field.blur();if(manualSelected)validateMarks(true)}});
 }
-$('practiceTab').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});$('helpBtn').onclick=$('extensionHelp').onclick=()=>$('help').showModal();$('retryAuto').onclick=()=>{if(ytId)autoFetch(ytId);else checkExtension()};$('closeHelp').onclick=$('finishHelp').onclick=()=>$('help').close();
+$('practiceTab').onclick=()=>window.scrollTo({top:0,behavior:'smooth'});$('helpBtn').onclick=$('extensionHelp').onclick=()=>$('help').showModal();$('retryAuto').onclick=()=>{if(currentSource?.kind==='meta'&&!ytReady)openSource({...currentSource});else if(ytId)autoFetch(ytId);else checkExtension()};$('closeHelp').onclick=$('finishHelp').onclick=()=>$('help').close();
 setInterval(tick,120);setPanel(true);setImport(false);updateControls();checkExtension();
 window.addEventListener('resize',syncVideoColumn);
 if(window.ResizeObserver){new ResizeObserver(syncVideoColumn).observe(document.querySelector('.video-col'))}

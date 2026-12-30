@@ -18,6 +18,7 @@ function parseSource(raw,youtubeId){
  const hostname=u.hostname.toLowerCase(),domain=socialNames.find(([h])=>hostIs(hostname,h));
  if(domain){
   u.protocol='https:';
+  if(domain[1]==='Facebook'||domain[1]==='Instagram')return metaSource(u,domain[1]);
   if(domain[1]==='TikTok'){
    const v=u.pathname.match(/^\/@[^/]+\/video\/(\d{10,25})(?:\/|$)/)||u.pathname.match(/^\/player\/v1\/(\d{10,25})(?:\/|$)/);
    if(v)return {kind:'tiktok',provider:'TikTok',id:'tiktok:'+v[1],postId:v[1],url:u.href};
@@ -29,6 +30,33 @@ function parseSource(raw,youtubeId){
   return {kind:'direct',provider:'فيديو مباشر',id:'direct:'+u.href,url:u.href,title:decodeSegment(u.pathname.split('/').pop())};
  }
  return {kind:'external',provider:hostname.replace(/^www\./,''),id:'external:'+u.href,url:u.href};
+}
+// Public embed endpoints. Do not open a new tab unless the user chooses the fallback.
+function metaSource(u,provider){
+ const original=u.href;u.hash='';
+ if(provider==='Instagram'){
+  const m=u.pathname.match(/^\/(p|reels?|tv)\/([A-Za-z0-9_-]{4,64})(?:\/|$)/);
+  if(!m)return {kind:'meta-unresolved',provider,url:original,id:'meta:'+original};
+  const type=m[1]==='reels'?'reel':m[1],url='https://www.instagram.com/'+type+'/'+m[2]+'/';
+  return {kind:'meta',provider,id:'instagram:'+m[2],url,shortcode:m[2],embedUrl:url+'embed/'};
+ }
+ // Keep video, reel and share URLs; clean common tracking parameters.
+ if(!hostIs(u.hostname,'facebook.com')&&u.hostname!=='fb.watch')return null;
+ if(hostIs(u.hostname,'facebook.com')){
+  if(!/^\/(?:watch(?:\/|$)|reels?\/|video\.php(?:\/|$)|share\/|[^/]+\/(?:videos|posts)\/|permalink\.php(?:\/|$)|story\.php(?:\/|$))/.test(u.pathname))
+   return {kind:'meta-unresolved',provider,url:original,id:'meta:'+original};
+  u.hostname='www.facebook.com';
+ }
+ for(const k of ['mibextid','ref','refsrc','__cft__','__tn__','locale','fbclid','rdid','sfnsn'])u.searchParams.delete(k);
+ const url=u.href;
+ return {kind:'meta',provider,id:'facebook:'+url,url,embedUrl:facebookEmbedUrl(url,false)};
+}
+function facebookEmbedUrl(url,alternate=false,width=500){
+ const target=new URL('https://www.facebook.com/plugins/'+(alternate?'post':'video')+'.php');
+ target.searchParams.set('href',url);target.searchParams.set('show_text','false');
+ target.searchParams.set('width',String(Math.max(220,Math.min(750,Math.round(width)||500))));
+ if(!alternate){target.searchParams.set('allowfullscreen','true');}
+ return target.href;
 }
 function decodeSegment(s){try{return decodeURIComponent(s)}catch{return s}}
 function cuesFromTracks(video,language='auto'){
@@ -94,6 +122,76 @@ function tiktokPlayer(container,source,events){
   getCues:()=>[],destroy:()=>{disposed=true;clearTimeout(timer);global.removeEventListener('message',receive);iframe.remove()}
  };
 }
+function embeddedMetaPlayer(container,source,events,request){
+ const f=document.createElement('iframe');
+ f.title='مشغل '+source.provider;
+ f.className='meta-iframe '+(source.provider==='Instagram'?'meta-instagram':'meta-facebook');
+ f.allow='autoplay; encrypted-media; picture-in-picture; fullscreen';
+ f.allowFullscreen=true;f.referrerPolicy='strict-origin-when-cross-origin';
+ f.setAttribute('scrolling','auto');
+ const portrait=source.provider==='Instagram'||/\/reels?\//.test(new URL(source.url).pathname);
+ const embedWidth=source.provider==='Instagram'?326:source.alternate?Math.max(350,Math.min(500,container.clientWidth||500)):portrait?264:Math.max(220,Math.round(container.clientWidth||500));
+ let embedHeight=source.provider==='Instagram'?680:source.alternate?620:portrait?Math.ceil(embedWidth*476/264):Math.ceil(embedWidth*9/16);
+ const url=source.provider==='Facebook'?facebookEmbedUrl(source.url,!!source.alternate,embedWidth):source.embedUrl;
+ container.replaceChildren(f);
+ function fit(){
+  // A scaled, correctly sized viewport keeps vertical clips intact instead of cropping or stretching.
+  const scale=Math.min(1,(container.clientWidth||embedWidth)/embedWidth,(container.clientHeight||embedHeight)/embedHeight);
+  Object.assign(f.style,{width:embedWidth+'px',height:embedHeight+'px',transform:'translate(-50%,-50%) scale('+scale+')'});
+ }
+ f.src=url;fit();
+ const observer=typeof ResizeObserver==='function'?new ResizeObserver(fit):null;
+ observer?.observe(container);
+ let disposed=false,ready=false,timer=null,queue=Promise.resolve(),polls=0,lastNotice='',errorCount=0;
+ let info={ready:false,time:0,duration:0,state:-1,rate:1,title:'فيديو '+source.provider};
+ const send=(action,value)=>request({type:'SHADOWLING_EMBED_COMMAND',embedUrl:url,action,value},3000);
+ const notice=(msg,install=false)=>{if(lastNotice!==msg){lastNotice=msg;events.embedNotice?.(msg,install)}};
+ const apply=r=>{
+  if(disposed||!r?.ok||!r.info)return;
+  const prev=info;info=r.info;
+  if(info.ready){
+   const measured=Number(info.embedHeight);
+   if(Number.isFinite(measured)&&measured>=100&&measured<=2000&&Math.abs(measured-embedHeight)>5){embedHeight=Math.round(measured);fit()}
+  }
+  if(info.ready&&!ready){ready=true;lastNotice='';events.ready()}
+  if(!info.ready&&ready){ready=false;events.waiting('شغّل الفيديو داخل الإطار مرة أخرى لتفعيل التدريب.')}
+  if(info.ready&&prev.state!==info.state)events.state(info.state);
+  if(info.ready&&prev.rate!==info.rate)events.rate(info.rate);
+ };
+ async function poll(){
+  if(disposed)return;
+  const response=await send('state');if(disposed)return;
+  polls++;
+  if(response?.ok&&response.info?.ready){errorCount=0;apply(response)}
+  else{
+   ++errorCount;
+   if(ready&&errorCount>=3){ready=false;events.waiting('فقد الاتصال بالمشغل مؤقتًا. جرّب تشغيله داخل الإطار.')}
+   if(response?.code==='EXTENSION_MISSING'||response?.code==='INVALID_REQUEST'){
+    notice('شغّل الفيديو داخل النافذة المضمّنة. لتفعيل التكرار والتحكم في السرعة، حدّث إضافة Chrome إلى 1.3.0.',true);
+   }else if(polls<8){notice('اضغط تشغيل على الفيديو داخل الإطار حتى يتصل به ShadowLing.')}
+   else{notice('لم يتصل ShadowLing بمشغل الفيديو. إذا لم يظهر الفيديو، قد تكون المنصة تمنع تضمينه؛ جرّب التضمين البديل أو الرابط الكامل.')}
+  }
+  if(!disposed)timer=setTimeout(poll,ready?220:1000);
+ }
+ function cmd(action,value){
+  queue=queue.then(async()=>{
+   if(disposed||!ready)return;
+   const r=await send(action,value);if(disposed)return;
+   if(r?.ok){apply(r);if(r.blocked)events.blocked();if(action==='rate'&&Math.abs(Number(r.info?.rate)-value)>.01){events.rate(r.info.rate);events.message('المشغل لم يسمح بهذه السرعة.');}}
+   else if(action!=='pause')events.message('لم يسمح المشغل بهذا التحكم. جرّب أدواته داخل الإطار.');
+  }).catch(()=>{});
+ }
+ const adapter={
+  supportsSpeed:true,embedded:true,
+  getCurrentTime:()=>Number(info.time)||0,getDuration:()=>Number(info.duration)||0,getPlayerState:()=>info.state,
+  getVideoData:()=>({title:info.title}),getPlaybackRate:()=>Number(info.rate)||1,getAvailablePlaybackRates:()=>rates,
+  setPlaybackRate:r=>cmd('rate',r),seekTo:t=>cmd('seek',t),playVideo:()=>cmd('play'),pauseVideo:()=>cmd('pause'),
+  getCues:async language=>{const r=await send('captions',language);return r?.ok?r.cues||[]:[]},
+  destroy:()=>{disposed=true;clearTimeout(timer);observer?.disconnect();f.remove()}
+ };
+ timer=setTimeout(poll,500);
+ return adapter;
+}
 function remotePlayer(container,source,events,request){
  let disposed=false,session='',ready=false,pollTimer=null,queue=Promise.resolve(),fails=0;
  let info={ready:false,time:0,duration:0,state:-1,rate:1,title:source.provider};
@@ -137,7 +235,7 @@ function remotePlayer(container,source,events,request){
  });
  return adapter;
 }
-const api={parseSource,cuesFromTracks,nativePlayer,tiktokPlayer,remotePlayer};
+const api={parseSource,facebookEmbedUrl,cuesFromTracks,nativePlayer,tiktokPlayer,embeddedMetaPlayer,remotePlayer};
 if(typeof module==='object'&&module.exports)module.exports=api;
 else global.ShadowLingMedia=api;
 })(typeof window!=='undefined'?window:globalThis);
