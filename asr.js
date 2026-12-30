@@ -106,14 +106,15 @@
   if(session||!ytReady||!ytId){message('انتظر حتى يصبح الفيديو جاهزًا للتشغيل.',true);return}
   if(!navigator.mediaDevices?.getDisplayMedia||!window.AudioContext||!window.Worker||!window.AudioWorkletNode){message('استخدم Chrome أو Edge على الكمبيوتر لتحويل صوت تبويب الفيديو إلى نص.',true);return}
   const s={id:++serial,video:ytId,language:language.value,phase:'loading',previousRate:rate(),parts:[],samples:0,base:null,queue:[],rows:[],silentSeconds:0,total:0,done:0,job:0,ready:false,pending:null,lastT:null,hasPlayed:false,full:false};
-  session=s;refresh();message('اختر تبويب ShadowLing الحالي وفعل مشاركة صوت التبويب.');
+  const external=!!yt?.remote;s.external=external;
+  session=s;refresh();message(external?'اختر تبويب صفحة الفيديو الأصلية وفعل مشاركة صوته.':'اختر تبويب ShadowLing الحالي وفعل مشاركة صوت التبويب.');
   try{
-   const captured=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'browser'},audio:true,preferCurrentTab:true,selfBrowserSurface:'include',surfaceSwitching:'exclude',systemAudio:'exclude',monitorTypeSurfaces:'exclude'});
+   const captured=await navigator.mediaDevices.getDisplayMedia({video:{displaySurface:'browser'},audio:true,preferCurrentTab:!external,selfBrowserSurface:'include',surfaceSwitching:'exclude',systemAudio:'exclude',monitorTypeSurfaces:'exclude'});
    if(session!==s){captured.getTracks().forEach(t=>t.stop());return}
    s.capture=captured;
-   if(!captured.getAudioTracks().length){abort(s,'لم تتم مشاركة صوت التبويب. أعد المحاولة واختر تبويب ShadowLing مع مشاركة الصوت.');return}
+   if(!captured.getAudioTracks().length){abort(s,'لم تتم مشاركة صوت التبويب. أعد المحاولة واختر تبويب الفيديو مع مشاركة الصوت.');return}
    const surface=captured.getVideoTracks()[0]?.getSettings().displaySurface;
-   if(surface&&surface!=='browser'){abort(s,'اختر تبويب المتصفح الحالي، وليس الشاشة أو النافذة.');return}
+   if(surface&&surface!=='browser'){abort(s,'اختر تبويب الفيديو في المتصفح، وليس الشاشة أو النافذة.');return}
    for(const track of captured.getTracks())track.onended=()=>{if(session!==s)return;if(s.phase==='loading')abort(s,'تم إيقاف مشاركة التبويب.');else if(s.phase==='recording')finish(s,false,'تم إيقاف مشاركة التبويب.')};
    cancelRepeat(true);
    s.context=new AudioContext();
@@ -183,6 +184,6 @@
  }
  start.onclick=begin;
  stop.onclick=()=>{if(!session)return;if(session.phase==='recording')finish(session,false);else abort(session,'تم إلغاء التحويل.',false)};
- language.onchange=()=>{if(ytId)loadVideo(ytId)};
+ language.onchange=()=>{if(ytId)refreshSourceLanguage()};
  window.ShadowLingASR={offer,reset,busy:()=>!!session,tick,languageMismatch,videoError:()=>{if(session)abort(session,'تعذر تشغيل الفيديو داخل الموقع.')}};
 })();

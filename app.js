@@ -2,6 +2,7 @@
 const $=id=>document.getElementById(id);
 const allowedRates=[.25,.5,.75,1,1.25,1.5,1.75,2];
 let yt=null,ytReady=false,ytId='',ytLoading=false,loadTimer=null,playerState=-1,videoDuration=0;
+let currentSource=null;
 let segments=[],selected=-1,active=-1,manualSelected=false,startMark=null,endMark=null,manualSegment=null,clip=null,lastSeek=0,awaitSeek=false,played=0;
 let recorder=null,stream=null,chunks=[],audioUrl=null,importOpen=true,panelOpen=true;
 let searchQuery='',transcriptRows=new Map();
@@ -15,19 +16,39 @@ function importStatus(s,type=''){$('importStatus').textContent=s;$('importStatus
 function rate(){return Number($('speed').value)||1}
 function count(){let n=Math.round(Number($('repeatCount').value));return n>0?Math.min(n,50):1}
 function setPlaying(on){$('playBtn').textContent=on?'❚❚':'▶';$('playBtn').setAttribute('aria-label',on?'إيقاف مؤقت':'تشغيل');$('playBtn').title=on?'إيقاف مؤقت':'تشغيل'}
-function updateControls(){const ready=ytReady;const capture=window.ShadowLingASR?.busy()||false;['playBtn','prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].forEach(id=>{$(id).disabled=!ready});for(const id of ['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn','speed','sourceLanguage','retryAuto','pasteImport','subtitleFile'])if(capture)$(id).disabled=true;else if(!['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].includes(id))$(id).disabled=false;for(const id of ['markStartTime','markEndTime'])$(id).disabled=!ready||capture}
+function updateControls(){const ready=ytReady;const capture=window.ShadowLingASR?.busy()||false;['playBtn','prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].forEach(id=>{$(id).disabled=!ready});for(const id of ['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn','speed','sourceLanguage','retryAuto','pasteImport','subtitleFile'])if(capture)$(id).disabled=true;else if(!['prevBtn','nextBtn','markStart','markEnd','repeatBtn','cancelBtn'].includes(id))$(id).disabled=false;for(const id of ['markStartTime','markEndTime'])$(id).disabled=!ready||capture;$('speed').disabled=capture||(ready&&yt?.supportsSpeed===false);$('speed').title=yt?.supportsSpeed===false?'هذه المنصة لا تتيح تغيير السرعة داخل المشغل. جرّب الصفحة الأصلية.':''}
 function setPanel(open){panelOpen=open;$('transcriptPanel').hidden=!open;$('workspace').classList.toggle('panel-closed',!open);$('showTranscriptBtn').setAttribute('aria-expanded',String(open));$('showTranscriptBtn').querySelector('span').textContent=open?'إخفاء النص':'إظهار النص'}
 function setImport(open){importOpen=open;$('importContent').hidden=!open;$('toggleImport').textContent=open?'إخفاء':'إضافة أو تغيير'}
 function autoState(message,kind='',{install=false,retry=false}={}){$('autoStatus').textContent=message;$('autoStatus').className='auto-status '+kind;$('installExtension').hidden=!install;$('retryAuto').hidden=!retry}
 function extensionRequest(message,timeout=45000){return new Promise(resolve=>{const api=window.chrome?.runtime;if(!api?.sendMessage){resolve({ok:false,code:'EXTENSION_MISSING'});return}let done=false;const finish=value=>{if(done)return;done=true;clearTimeout(timer);resolve(value)};const timer=setTimeout(()=>finish({ok:false,code:'TIMEOUT'}),timeout);try{api.sendMessage(EXTENSION_ID,message,response=>{if(api.lastError){finish({ok:false,code:'EXTENSION_MISSING'});return}finish(response||{ok:false,code:'ACCESS_ERROR'})})}catch{finish({ok:false,code:'EXTENSION_MISSING'})}})}
-async function checkExtension(){const response=await extensionRequest({type:'SHADOWLING_PING'},4000);if(ytId)return;if(response.ok)autoState('الإضافة متصلة. حمّل فيديو لعرض النص تلقائيًا.','success');else autoState('ثبّت الإضافة المجانية مرة واحدة على Chrome ثم حدّث الصفحة.','',{install:true})}
+async function checkExtension(){const response=await extensionRequest({type:'SHADOWLING_PING'},4000);if(ytId)return;if(response.ok)autoState('الإضافة متصلة. حمّل فيديو لبدء التدريب.','success');else autoState('ثبّت الإضافة المجانية مرة واحدة على Chrome ثم حدّث الصفحة.','',{install:true})}
 function parseExtensionRows(rows,knownDuration=0){if(!Array.isArray(rows))return [];const clean=rows.filter(x=>Number.isFinite(x?.start)&&x.start>=0&&typeof x.text==='string'&&x.text.trim()).map(x=>({start:x.start,text:x.text.trim()})).sort((a,b)=>a.start-b.start);let unique=[];for(const x of clean){const last=unique[unique.length-1];if(last&&Math.abs(last.start-x.start)<.04){if(!last.text.includes(x.text))last.text+=' '+x.text}else unique.push(x)}return unique.map((x,i)=>({text:x.text,start:x.start,end:i+1<unique.length?unique[i+1].start:(knownDuration>x.start?Math.min(knownDuration,x.start+6):x.start+5),...(i===unique.length-1?{estimated:true}:{})})).filter(x=>x.end>x.start)}
-async function autoFetch(id){const seq=++autoSeq;if(!id||window.ShadowLingASR?.busy())return;autoState('جاري جلب النص تلقائيًا من يوتيوب…','loading');const reply=await extensionRequest({type:'SHADOWLING_TRANSCRIPT',videoId:id});if(seq!==autoSeq||id!==ytId)return;if(reply.ok){const list=parseExtensionRows(reply.segments,videoDuration);if(list.length){if(window.ShadowLingASR?.languageMismatch(list)){autoState('النص المتاح في يوتيوب يبدو بلغة مختلفة عن اللغة المختارة.','error',{retry:true});window.ShadowLingASR.offer(true);return}applyTranscript(list);autoState('تم جلب '+list.length+' مقطعًا تلقائيًا.','success',{retry:true});window.ShadowLingASR?.offer(false);return}}
+async function autoFetch(id){const seq=++autoSeq;if(!id||window.ShadowLingASR?.busy())return;if(currentSource?.kind!=='youtube'){await fetchOtherTranscript(seq,id);return}autoState('جاري جلب النص تلقائيًا من يوتيوب…','loading');const reply=await extensionRequest({type:'SHADOWLING_TRANSCRIPT',videoId:id});if(seq!==autoSeq||id!==ytId)return;if(reply.ok){const list=parseExtensionRows(reply.segments,videoDuration);if(list.length){if(window.ShadowLingASR?.languageMismatch(list)){autoState('النص المتاح في يوتيوب يبدو بلغة مختلفة عن اللغة المختارة.','error',{retry:true});window.ShadowLingASR.offer(true);return}applyTranscript(list);autoState('تم جلب '+list.length+' مقطعًا تلقائيًا.','success',{retry:true});window.ShadowLingASR?.offer(false);return}}
 const messages={EXTENSION_MISSING:'الإضافة غير متصلة. ثبّتها على Chrome وحدّث الصفحة.',NO_TRANSCRIPT:'لم نجد نصًا متاحًا لهذا الفيديو في يوتيوب.',TRANSCRIPT_NOT_READY:'لم يظهر النص داخل يوتيوب. جرّب إعادة الجلب إذا كان النص متاحًا.',YOUTUBE_RESTRICTED:'يوتيوب قيّد الوصول للفيديو. لا يمكن جلب النص تلقائيًا.',PAGE_NOT_READY:'لم تكتمل صفحة يوتيوب. تحقّق من الاتصال ثم أعد الجلب.',TIMEOUT:'استغرق جلب النص وقتًا طويلًا. جرّب إعادة الجلب.',CANCELLED:'تم إلغاء الطلب السابق.',VIDEO_CHANGED:'تغيّر عنوان الفيديو أثناء الجلب.',ACCESS_ERROR:'تعذّر الوصول إلى النص من يوتيوب.'};const code=reply.code||'NO_TRANSCRIPT';autoState(messages[code]||messages.ACCESS_ERROR,'error',{install:code==='EXTENSION_MISSING',retry:true});window.ShadowLingASR?.offer(true)}
 
+async function fetchOtherTranscript(seq,id){
+ if(!currentSource||id!==ytId)return;
+ if(!ytReady){
+  autoState('حمّل فيديو صالحًا أو شغّله أولًا لجلب النص.','',{retry:true});
+  return;
+ }
+ autoState('جاري البحث عن النص المتاح للفيديو…','loading');
+ let list=[];
+ try{
+  const raw=await Promise.resolve(yt?.getCues?.($('sourceLanguage').value)||[]);
+  list=raw.filter(x=>Number.isFinite(x.start)&&Number.isFinite(x.end)&&x.start>=0&&x.end>x.start&&typeof x.text==='string'&&x.text.trim()).sort((a,b)=>a.start-b.start);
+ }catch{}
+ if(seq!==autoSeq||id!==ytId||window.ShadowLingASR?.busy())return;
+ if(list.length&&!window.ShadowLingASR?.languageMismatch(list)){
+  applyTranscript(list);autoState('تم عرض النص المتاح · '+list.length+' مقطعًا.','success',{retry:true});window.ShadowLingASR?.offer(false);
+ }else{
+  autoState(segments.length?'لا يوجد نص إضافي متاح. النص الحالي محفوظ.':'لا يوجد نص موقّت متاح للمشغل. يمكنك استخراج الكلام من الصوت.','',{retry:true});
+  window.ShadowLingASR?.offer(!segments.length);
+ }
+}
 function textHighlight(el,text,q){el.replaceChildren();let i=q?text.toLocaleLowerCase().indexOf(q.toLocaleLowerCase()):-1;if(i<0){el.textContent=text;return}el.append(document.createTextNode(text.slice(0,i)));let m=document.createElement('mark');m.textContent=text.slice(i,i+q.length);el.append(m,document.createTextNode(text.slice(i+q.length)))}
 function emptyTranscript(message){let e=document.createElement('div');e.className='empty-transcript';let icon=document.createElement('div');icon.className='doc-icon';icon.setAttribute('aria-hidden','true');for(let i=0;i<3;i++)icon.append(document.createElement('i'));let h=document.createElement('h3');h.textContent=segments.length?'لا توجد نتائج':'النص يظهر هنا';let p=document.createElement('p');p.textContent=message;e.append(icon,h,p);return e}
-function renderTranscript(){let list=$('transcript');list.replaceChildren();transcriptRows=new Map();let norm=normalize(searchQuery);let found=0;list.classList.toggle('is-empty',!segments.length);segments.forEach((seg,i)=>{if(norm&&!normalize(seg.text).includes(norm))return;found++;let row=document.createElement('button');row.className='transcript-row';row.type='button';row.setAttribute('aria-label',stamp(seg.start)+' '+seg.text);let ts=document.createElement('span');ts.className='timestamp';ts.textContent=stamp(seg.start);let t=document.createElement('span');t.className='segment-text';t.dir='auto';textHighlight(t,seg.text,searchQuery);row.append(ts,t);row.classList.toggle('selected',i===selected);row.classList.toggle('active',i===active);row.addEventListener('click',()=>selectSegment(i));list.append(row);transcriptRows.set(i,row)});if(!found)list.append(emptyTranscript(segments.length?'جرّب البحث بكلمة أخرى.':'حمّل فيديو يوتيوب، وسيظهر نصه تلقائيًا عند اتصال الإضافة.'));$('transcriptMeta').textContent=segments.length?(norm?found+' من '+segments.length+' مقطع':segments.length+' مقطع'):'تابع الكلام مع الفيديو';$('transcriptSearch').disabled=!segments.length;updateControls()}
+function renderTranscript(){let list=$('transcript');list.replaceChildren();transcriptRows=new Map();let norm=normalize(searchQuery);let found=0;list.classList.toggle('is-empty',!segments.length);segments.forEach((seg,i)=>{if(norm&&!normalize(seg.text).includes(norm))return;found++;let row=document.createElement('button');row.className='transcript-row';row.type='button';row.setAttribute('aria-label',stamp(seg.start)+' '+seg.text);let ts=document.createElement('span');ts.className='timestamp';ts.textContent=stamp(seg.start);let t=document.createElement('span');t.className='segment-text';t.dir='auto';textHighlight(t,seg.text,searchQuery);row.append(ts,t);row.classList.toggle('selected',i===selected);row.classList.toggle('active',i===active);row.addEventListener('click',()=>selectSegment(i));list.append(row);transcriptRows.set(i,row)});if(!found)list.append(emptyTranscript(segments.length?'جرّب البحث بكلمة أخرى.':'حمّل فيديو، وسيظهر النص المتاح أو يمكنك استخراجه من الصوت.'));$('transcriptMeta').textContent=segments.length?(norm?found+' من '+segments.length+' مقطع':segments.length+' مقطع'):'تابع الكلام مع الفيديو';$('transcriptSearch').disabled=!segments.length;updateControls()}
 function updateRowState(scroll=false){for(let [i,row] of transcriptRows){row.classList.toggle('selected',i===selected);row.classList.toggle('active',i===active);if(i===active)row.setAttribute('aria-current','true');else row.removeAttribute('aria-current')}if(scroll&&$('followToggle').checked&&!searchQuery&&active>=0&&panelOpen){let row=transcriptRows.get(active);let list=$('transcript');if(row){const a=row.getBoundingClientRect(),b=list.getBoundingClientRect();if(a.top<b.top+10||a.bottom>b.bottom-10)list.scrollTo({top:list.scrollTop+a.top-b.top-50,behavior:'smooth'})}}}
 /* YouTube IDs are accepted only from valid watch/share URLs or an 11-character ID. */
 function videoId(s){s=s.trim();if(/^[a-zA-Z0-9_-]{11}$/.test(s))return s;try{if(!/^https?:\/\//i.test(s))s='https://'+s;let u=new URL(s);const h=u.hostname.replace(/^www\./,'');let id=h==='youtu.be'?u.pathname.split('/')[1]:['youtube.com','m.youtube.com','music.youtube.com','youtube-nocookie.com'].includes(h)?(u.searchParams.get('v')||u.pathname.match(/\/(?:shorts|embed|live|v)\/([^/?]+)/)?.[1]):null;return id&&/^[a-zA-Z0-9_-]{11}$/.test(id)?id:null}catch{return null}}
@@ -49,14 +70,99 @@ function parseCopied(s,knownDuration=0){
  return unique.filter(x=>x.end>x.start);
 }
 function cacheKey(){return 'shadowling.transcript.v3.'+ytId+'.'+$('sourceLanguage').value}
-function saveTranscript(){if(!ytId||!segments.length)return;try{localStorage.setItem(cacheKey(),JSON.stringify(segments))}catch{}}
-function cachedTranscript(){if(!ytId)return [];try{let a=JSON.parse(localStorage.getItem(cacheKey())||'[]');return Array.isArray(a)?a.filter(x=>Number.isFinite(x.start)&&Number.isFinite(x.end)&&x.end>x.start&&typeof x.text==='string'):[]}catch{return []}}
+function saveTranscript(){if(!ytId||currentSource?.kind==='file'||!segments.length)return;try{localStorage.setItem(cacheKey(),JSON.stringify(segments))}catch{}}
+function cachedTranscript(){if(!ytId||currentSource?.kind==='file')return [];try{let a=JSON.parse(localStorage.getItem(cacheKey())||'[]');return Array.isArray(a)?a.filter(x=>Number.isFinite(x.start)&&Number.isFinite(x.end)&&x.end>x.start&&typeof x.text==='string'):[]}catch{return []}}
 function applyTranscript(list,{cache=true}={}){if(!manualSelected)cancelRepeat(false);segments=list;selected=segments.length?0:-1;active=-1;if(!manualSelected)manualSegment=null;searchQuery='';$('transcriptSearch').value='';if(cache)saveTranscript();renderTranscript();setPanel(true);if(segments.length){setImport(false);importStatus('تم عرض '+segments.length+' مقطعًا موقّتًا. '+(segments[segments.length-1].estimated?'نهاية المقطع الأخير تقديرية.':''),'success');if(!manualSelected)result('اختر جملة للتدريب.');$('progressText').textContent='النص جاهز'}}
-function importText(text){if(window.ShadowLingASR?.busy())return;if(!text.trim()){importStatus('الصق النص الموقّت أو اختر ملف ترجمة.','error');return}let list=parseCopied(text,videoDuration);if(!list.length){importStatus('لم نجد توقيتات. انسخ النص من يوتيوب بعد إظهار الطوابع الزمنية، أو استخدم SRT / VTT.','error');return}++autoSeq;applyTranscript(list);autoState('تم عرض النص المستورد يدويًا.','success',{retry:!!ytId});$('pasteText').value=''}
-function loadVideo(id){if(!id){status('رابط غير صالح. الصق رابط فيديو يوتيوب صحيحًا.',true);return}const changedVideo=ytId!==id;window.ShadowLingASR?.reset();cancelRepeat(true);ytReady=false;ytId=id;document.body.classList.add('practice-active');if(changedVideo)requestAnimationFrame(()=>{syncVideoColumn();const box=$('workspace');const rect=box.getBoundingClientRect();if(innerWidth<=760||rect.top+document.querySelector('.video-col').getBoundingClientRect().height>innerHeight)box.scrollIntoView({block:'start',behavior:'smooth'})});videoDuration=0;playerState=-1;segments=[];selected=active=-1;manualSegment=null;manualSelected=false;startMark=endMark=null;updateMarks();searchQuery='';$('transcriptSearch').value='';$('pasteText').value='';$('playerTitle').textContent='مشغل الفيديو';$('videoUrl').value='https://www.youtube.com/watch?v='+id;const href='https://www.youtube.com/watch?v='+id;for(let name of ['sourceLink','openYouTube']){$(name).href=href;$(name).hidden=false}setPanel(true);setImport(false);result('');renderTranscript();let saved=cachedTranscript();if(saved.length){++autoSeq;applyTranscript(saved,{cache:false});autoState('تم استرجاع النص المحفوظ تلقائيًا.','success',{retry:true});window.ShadowLingASR?.offer(false)}else{importStatus('يمكنك إضافة نص يدويًا عند عدم توفر الجلب التلقائي.');autoFetch(id)};status('جاري تحميل فيديو يوتيوب…');$('progressText').textContent=saved.length?'النص جاهز':'جاري التحميل';updateControls();if(yt&&window.YT?.Player){try{yt.cueVideoById(id);ytReady=true;status('الفيديو جاهز. استخدم زر التشغيل.');updateControls();return}catch{try{yt.destroy()}catch{}yt=null}}
- if(window.YT?.Player){createPlayer();return}
- if(!ytLoading){ytLoading=true;window.onYouTubeIframeAPIReady=()=>{clearTimeout(loadTimer);ytLoading=false;createPlayer()};let js=document.createElement('script');js.src='https://www.youtube.com/iframe_api';js.async=true;js.onerror=()=>{clearTimeout(loadTimer);ytLoading=false;status('تعذر تحميل مشغل يوتيوب. تأكد من الاتصال أو افتح الفيديو الأصلي.',true)};document.head.append(js);loadTimer=setTimeout(()=>{if(!window.YT?.Player){ytLoading=false;status('لم يستجب مشغل يوتيوب بعد. يمكنك إعادة التحميل أو فتح الفيديو الأصلي.',true)}},14000)}}
-function createPlayer(){if(!ytId)return;if(yt){try{yt.destroy()}catch{}}$('ytFrame').replaceChildren();let node=document.createElement('div');node.id='youtubeEmbed';$('ytFrame').append(node);ytReady=false;yt=new YT.Player('youtubeEmbed',{height:'100%',width:'100%',videoId:ytId,playerVars:{playsinline:1,rel:0,cc_load_policy:1,origin:location.origin},events:{onReady:()=>{ytReady=true;status('الفيديو جاهز. شغّله أو اختر جملة من النص.');updateControls();setRate(rate());getVideoInfo()},onStateChange:e=>{playerState=e.data;setPlaying(e.data===1);getVideoInfo();if(e.data===0&&clip)finishPass();},onPlaybackRateChange:e=>{if(allowedRates.includes(Number(e.data)))$('speed').value=String(e.data)},onError:()=>{window.ShadowLingASR?.videoError();ytReady=false;cancelRepeat(false);updateControls();status('تعذّر تشغيل هذا الفيديو داخل الموقع. قد لا يسمح مالكه بالتضمين. افتحه على يوتيوب أو جرّب رابطًا آخر.',true)},onAutoplayBlocked:()=>{status('اضغط تشغيل داخل الفيديو للسماح بالتشغيل.') }}})}
+function importText(text){if(window.ShadowLingASR?.busy())return;if(!text.trim()){importStatus('الصق النص الموقّت أو اختر ملف ترجمة.','error');return}let list=parseCopied(text,videoDuration);if(!list.length){importStatus('لم نجد توقيتات. الصق نصًا موقّتًا، أو استخدم SRT / VTT.','error');return}++autoSeq;applyTranscript(list);autoState('تم عرض النص المستورد يدويًا.','success',{retry:!!ytId});$('pasteText').value=''}
+function sourceName(){return currentSource?.provider||'الفيديو'}
+function prepareSource(source){
+ const old=yt;
+ ++autoSeq;window.ShadowLingASR?.reset();cancelRepeat(true);
+ ytReady=false;yt=null;if(old){try{old.destroy?.()}catch{}}
+ ytId=source.id;currentSource=source;
+ document.body.classList.add('practice-active');
+ $('ytFrame').replaceChildren();
+ $('videoUrl').value=source.kind==='file'?'':source.url;
+ $('videoUrl').placeholder=source.kind==='file'?(source.title||'فيديو من جهازك'):'الصق رابط الفيديو هنا';
+ $('playerTitle').textContent=source.title||'فيديو '+source.provider;
+ $('playerTitle').title=$('playerTitle').textContent;
+ $('platformFallback').hidden=source.kind!=='tiktok';
+ for(const name of ['sourceLink','openYouTube']){
+  const link=$(name);link.hidden=source.kind==='file';
+  if(!link.hidden)link.href=source.url;
+  else link.removeAttribute('href');
+ }
+ $('asrHint').textContent=source.kind==='social'?'اختر تبويب الفيديو الأصلي عند مشاركة الصوت، وليس تبويب ShadowLing. لا يتم رفع الصوت إلى خادم.':'اختر تبويب ShadowLing الحالي وفعّل مشاركة صوت التبويب. لا يتم رفع الصوت لأي خادم. قد يستغرق تنزيل النموذج أول مرة بعض الوقت.';
+ videoDuration=0;playerState=-1;setPlaying(false);segments=[];selected=active=-1;manualSegment=null;manualSelected=false;startMark=endMark=null;
+ updateMarks();searchQuery='';$('transcriptSearch').value='';$('pasteText').value='';
+ $('timeLabel').textContent='0:00 / 0:00';$('progressFill').style.width='0%';
+ $('progressText').textContent='جاري التحميل';setPanel(true);setImport(false);result('');renderTranscript();
+ const saved=cachedTranscript();
+ if(saved.length){applyTranscript(saved,{cache:false});autoState('تم استرجاع النص المحفوظ تلقائيًا.','success',{retry:true})}
+ else autoState('جاري تحميل الفيديو…','loading');
+ requestAnimationFrame(()=>{if(currentSource!==source)return;syncVideoColumn();const box=$('workspace');const rect=box.getBoundingClientRect();if(innerWidth<=760||rect.top+document.querySelector('.video-col').getBoundingClientRect().height>innerHeight)box.scrollIntoView({block:'start',behavior:'smooth'})});
+}
+function playerEvents(source){
+ const still=()=>currentSource===source;
+ return {
+  ready:()=>{if(!still())return;ytReady=true;status(source.kind==='social'?'تم الاتصال بالفيديو في الصفحة الأصلية.':'الفيديو جاهز. شغّله أو اختر جملة من النص.');updateControls();setRate(rate());getVideoInfo();
+   if(source.kind==='tiktok')status('TikTok جاهز. التكرار والتقديم والرجوع متاحون؛ السرعة 1× داخل الموقع.');
+   if(!segments.length)autoFetch(ytId);else window.ShadowLingASR?.offer(false);
+  },
+  waiting:message=>{if(!still())return;ytReady=false;cancelRepeat(false);setPlaying(false);status(message);updateControls();},
+  state:state=>{if(!still())return;playerState=state;setPlaying(state===1);getVideoInfo();if(state===0&&clip)finishPass()},
+  rate:r=>{if(still()&&allowedRates.includes(Number(r)))$('speed').value=String(r)},
+  error:message=>{if(!still())return;window.ShadowLingASR?.videoError();ytReady=false;cancelRepeat(false);setPlaying(false);updateControls();status(message,true);autoState(message,'error',{install:source.kind==='social',retry:true});},
+  blocked:()=>{if(still())status(source.kind==='social'?'اضغط تشغيل في صفحة الفيديو الأصلية للسماح بالتشغيل.':'اضغط تشغيل داخل مشغل الفيديو للسماح بالتشغيل.')},
+  message:message=>{if(still())result(message)}
+ };
+}
+function openSource(source){
+ if(!source){status('رابط غير صالح. الصق رابط فيديو أو اختر ملفًا من جهازك.',true);return}
+ if(window.ShadowLingASR?.busy()){status('أوقف استخراج النص أولًا.',true);return}
+ prepareSource(source);const events=playerEvents(source);
+ status('جاري تحميل '+source.provider+'…');
+ if(source.kind==='youtube'){loadYouTubePlayer(source,events);return}
+ if(source.kind==='file'||source.kind==='direct'){yt=ShadowLingMedia.nativePlayer($('ytFrame'),source,events);return}
+ if(source.kind==='tiktok'){yt=ShadowLingMedia.tiktokPlayer($('ytFrame'),source,events);return}
+ if(source.kind==='social'){yt=ShadowLingMedia.remotePlayer($('ytFrame'),source,events,extensionRequest);return}
+ // Generic webpages cannot be embedded/control-seeked safely by default.
+ const box=document.createElement('div');box.className='empty-video social-placeholder';
+ const title=document.createElement('strong');title.textContent='التدريب في صفحة الفيديو الأصلية';
+ const desc=document.createElement('span');desc.textContent='افتح الرابط، ثم اضغط أيقونة إضافة ShadowLing على Chrome للكمبيوتر. تعمل مع الفيديوهات العادية التي تسمح بالتحكم.';
+ const a=document.createElement('a');a.href=source.url;a.target='_blank';a.rel='noopener noreferrer';a.className='secondary';a.textContent='فتح الرابط الأصلي';
+ box.append(title,desc,a);$('ytFrame').append(box);
+ status('هذا الموقع يحتاج التدريب في الصفحة الأصلية. استخدم إضافة Chrome.');
+ autoState('حدّث إضافة Chrome لتفعيل لوحة التدريب داخل صفحة الفيديو.','',{install:true});
+}
+function loadVideo(id){
+ if(!id){status('رابط فيديو غير صالح.',true);return}
+ openSource({kind:'youtube',id,provider:'YouTube',url:'https://www.youtube.com/watch?v='+id});
+}
+function loadYouTubePlayer(source,events){
+ const create=()=>{
+  if(currentSource!==source)return;
+  $('ytFrame').replaceChildren();const node=document.createElement('div');node.id='youtubeEmbed';$('ytFrame').append(node);
+  try{yt=new YT.Player('youtubeEmbed',{height:'100%',width:'100%',videoId:source.id,playerVars:{playsinline:1,rel:0,cc_load_policy:1,origin:location.origin},events:{
+   onReady:events.ready,onStateChange:e=>events.state(e.data),onPlaybackRateChange:e=>events.rate(e.data),
+   onError:()=>events.error('هذا الفيديو لا يسمح بالتشغيل داخل الموقع. افتحه على يوتيوب أو جرّب فيديو آخر.'),
+   onAutoplayBlocked:events.blocked
+  }});}catch{events.error('تعذر إنشاء مشغل يوتيوب.')}
+ };
+ if(window.YT?.Player){create();return}
+ // One pending SDK, but always use the most recently requested source.
+ window.onYouTubeIframeAPIReady=()=>{clearTimeout(loadTimer);ytLoading=false;create()};
+ if(!ytLoading){
+  ytLoading=true;let js=document.createElement('script');js.src='https://www.youtube.com/iframe_api';js.async=true;
+  js.onerror=()=>{clearTimeout(loadTimer);ytLoading=false;if(currentSource?.kind==='youtube')playerEvents(currentSource).error('تعذر تحميل مشغل يوتيوب. تحقق من الاتصال أو افتح الفيديو الأصلي.');js.remove()};
+  document.head.append(js);loadTimer=setTimeout(()=>{if(!window.YT?.Player){ytLoading=false;if(currentSource?.kind==='youtube')playerEvents(currentSource).error('لم يستجب مشغل يوتيوب. جرّب إعادة التحميل.');js.remove()}},18000)
+ }
+}
+function refreshSourceLanguage(){
+ if(!ytId||window.ShadowLingASR?.busy())return;
+ ++autoSeq;cancelRepeat(false);segments=[];selected=active=-1;searchQuery='';$('transcriptSearch').value='';renderTranscript();
+ const saved=cachedTranscript();if(saved.length){applyTranscript(saved,{cache:false});autoState('تم استرجاع النص المحفوظ.','success',{retry:true});window.ShadowLingASR?.offer(false)}else autoFetch(ytId)
+}
 function getVideoInfo(){if(!ytReady)return;try{let data=yt.getVideoData();if(data?.title){$('playerTitle').textContent=data.title;$('playerTitle').title=data.title}let d=yt.getDuration();if(d>0){videoDuration=d;let end=segments[segments.length-1];if(end?.estimated&&d>end.start)end.end=Math.min(d,end.start+6)}}catch{}}
 function setRate(r){let out=allowedRates.reduce((a,b)=>Math.abs(b-r)<Math.abs(a-r)?b:a);if(ytReady){try{let a=yt.getAvailablePlaybackRates();if(a.length)out=a.reduce((x,y)=>Math.abs(y-out)<Math.abs(x-out)?y:x);yt.setPlaybackRate(out)}catch{}}if(allowedRates.includes(out))$('speed').value=String(out);return out}
 function cancelRepeat(pause=false){clip=null;awaitSeek=false;if(ytReady&&pause){try{yt.pauseVideo()}catch{}}if(pause)setPlaying(false);result('')}
@@ -160,11 +266,15 @@ function repeat(){
  let seg=segments[selected]||segments[active]||manualSegment;
  startClip(seg,count())
 }
-function togglePlay(){if(!ytReady){result('حمّل فيديو يوتيوب أولًا.');return}try{if(playerState===1){yt.pauseVideo();setPlaying(false)}else{yt.playVideo();setPlaying(true)}}catch{result('تعذر تشغيل الفيديو.')}}
+function togglePlay(){if(!ytReady){result('حمّل فيديو أولًا.');return}try{if(playerState===1){yt.pauseVideo();setPlaying(false)}else{yt.playVideo();setPlaying(true)}}catch{result('تعذر تشغيل الفيديو.')}}
 function findSegment(t){let low=0,high=segments.length-1,match=-1;while(low<=high){let mid=(low+high)>>1;if(segments[mid].start<=t+.06){match=mid;low=mid+1}else high=mid-1}return match>=0&&t<=segments[match].end+.08?match:-1}
-function tick(){if(!ytReady)return;try{let t=yt.getCurrentTime(),d=yt.getDuration();playerState=yt.getPlayerState();window.ShadowLingASR?.tick(t,playerState,d);if(d>0&&d!==videoDuration)getVideoInfo();$('timeLabel').textContent=stamp(t)+' / '+stamp(d);$('progressFill').style.width=(d?Math.max(0,Math.min(100,t/d*100)):0)+'%';let i=findSegment(t);if(i!==active){active=i;if(!clip&&!manualSelected&&i>=0)selected=i;updateRowState(true)}$('progressText').textContent=i>=0?'المقطع '+(i+1)+' من '+segments.length:(segments.length?segments.length+' مقطع':'فيديو يوتيوب');if(clip){if(awaitSeek){if(Date.now()-lastSeek>250&&t>=clip.start-.6&&t<clip.end)awaitSeek=false;else if(Date.now()-lastSeek>2500){cancelRepeat(false);result('تعذر الانتقال إلى بداية المقطع. جرّب مرة أخرى.')}}else if((playerState===1&&t>=clip.end-.055)||playerState===0){finishPass()}}}catch{}}
+function tick(){if(!ytReady)return;try{let t=yt.getCurrentTime(),d=yt.getDuration();playerState=yt.getPlayerState();window.ShadowLingASR?.tick(t,playerState,d);if(d>0&&d!==videoDuration)getVideoInfo();$('timeLabel').textContent=stamp(t)+' / '+stamp(d);$('progressFill').style.width=(d?Math.max(0,Math.min(100,t/d*100)):0)+'%';let i=findSegment(t);if(i!==active){active=i;if(!clip&&!manualSelected&&i>=0)selected=i;updateRowState(true)}$('progressText').textContent=i>=0?'المقطع '+(i+1)+' من '+segments.length:(segments.length?segments.length+' مقطع':sourceName());if(clip){if(awaitSeek){if(Date.now()-lastSeek>250&&t>=clip.start-.6&&t<clip.end)awaitSeek=false;else if(Date.now()-lastSeek>4000){cancelRepeat(false);result('تعذر الانتقال إلى بداية المقطع. جرّب مرة أخرى.')}}else if((playerState===1&&t>=clip.end-.055)||playerState===0){finishPass()}}}catch{}}
 async function toggleRecord(){if(recorder?.state==='recording'){recorder.stop();return}if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder){result('التسجيل غير مدعوم في هذا المتصفح.');return}try{stream=await navigator.mediaDevices.getUserMedia({audio:true});chunks=[];recorder=new MediaRecorder(stream);recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};recorder.onstop=()=>{if(audioUrl)URL.revokeObjectURL(audioUrl);audioUrl=URL.createObjectURL(new Blob(chunks,{type:recorder.mimeType||'audio/webm'}));$('recording').src=audioUrl;$('recording').hidden=false;$('recordBtn').classList.remove('active');$('recordBtn').innerHTML='<span></span> سجّل صوتي';stream.getTracks().forEach(t=>t.stop());result('التسجيل جاهز للاستماع.')};recorder.start();$('recordBtn').classList.add('active');$('recordBtn').innerHTML='<span></span> أوقف التسجيل';result('جاري تسجيل صوتك.')}catch{result('تعذر التسجيل. تأكد من إذن الميكروفون.')}}
-$('videoForm').onsubmit=e=>{e.preventDefault();loadVideo(videoId($('videoUrl').value))};
+$('videoForm').onsubmit=e=>{e.preventDefault();openSource(ShadowLingMedia.parseSource($('videoUrl').value,videoId))};
+$('chooseFile').onclick=()=>{if(window.ShadowLingASR?.busy()){status('أوقف استخراج النص أولًا.',true);return}$('videoFile').click()};
+$('videoFile').onchange=e=>{const file=e.target.files?.[0];e.target.value='';if(!file)return;if(window.ShadowLingASR?.busy())return;if(!file.type.startsWith('video/')&&!/\.(mp4|webm|ogv|mov|m4v|ogg)$/i.test(file.name)){status('اختر ملف فيديو صالحًا.',true);return}openSource({kind:'file',provider:'ملف من جهازك',title:file.name,id:'file:'+file.name+':'+file.size+':'+file.lastModified,url:URL.createObjectURL(file)})};
+$('platformFallback').onclick=()=>{if(currentSource?.kind==='tiktok')openSource({...currentSource,kind:'social',id:'social:'+currentSource.url})};
+
 $('showTranscriptBtn').onclick=()=>setPanel(!panelOpen);$('closeTranscript').onclick=()=>setPanel(false);
 $('toggleImport').onclick=()=>setImport(!importOpen);$('pasteImport').onclick=()=>importText($('pasteText').value);
 $('subtitleFile').onchange=async e=>{let f=e.target.files[0];if(!f)return;try{importText(await f.text())}catch{importStatus('تعذر قراءة الملف.','error')}e.target.value=''};
